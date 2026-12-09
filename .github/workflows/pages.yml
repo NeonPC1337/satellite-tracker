@@ -1,0 +1,56 @@
+name: Bahndaten holen & Seite veröffentlichen
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 */2 * * *"   # alle 2 Stunden (UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Aktive Satelliten von CelesTrak holen
+        run: |
+          set -u
+          mkdir -p site/data
+          cp index.html .nojekyll site/
+          OK=0
+          for i in 1 2 3; do
+            if curl -fsSL -A "satellite-tracker (github.com/${{ github.repository }})" \
+                 "https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=json" -o site/data/active.json \
+               && python3 -c "import json,sys; d=json.load(open('site/data/active.json')); sys.exit(0 if len(d)>1000 else 1); " ; then
+              echo "{\"t\": $(date +%s)000}" > site/data/meta.json
+              OK=1; break
+            fi
+            echo "Versuch $i fehlgeschlagen, warte …"; sleep 30
+          done
+          if [ "$OK" = 0 ]; then
+            echo "CelesTrak nicht erreichbar – übernehme die zuletzt veröffentlichten Daten."
+            BASE="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
+            curl -fsSL "$BASE/data/active.json" -o site/data/active.json
+            curl -fsSL "$BASE/data/meta.json" -o site/data/meta.json
+          fi
+          python3 -c "import json; print(len(json.load(open('site/data/active.json'))), 'Satelliten')"
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
